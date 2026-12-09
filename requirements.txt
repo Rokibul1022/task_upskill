@@ -1,0 +1,14 @@
+﻿fastapi
+uvicorn
+httpx
+psutil
+nvidia-ml-py
+# LLM Integration
+groq
+
+
+# Data Validation
+pydantic
+
+# Environment Variables
+python-dotenv

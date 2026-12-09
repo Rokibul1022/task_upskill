@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task &amp; Notes Agent</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2433; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --ok:#15803d; --bad:#b91c1c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  .wrap { max-width: 820px; margin: 32px auto; padding: 0 16px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; font-size: 14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  textarea { width:100%; min-height:70px; padding:10px; border:1px solid var(--line); border-radius:8px; font:inherit; resize:vertical; }
+  .row { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:9px 16px; font:inherit; cursor:pointer; }
+  button.secondary { background:#fff; color:var(--text); border:1px solid var(--line); }
+  button:disabled { opacity:.6; cursor:default; }
+  .chips button { background:#fff; color:var(--text); border:1px solid var(--line); font-size:13px; padding:6px 10px; }
+  .label { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin-bottom:6px; }
+  .answer { white-space:pre-wrap; line-height:1.5; }
+  ol.trace { margin:0; padding-left:20px; }
+  ol.trace li { padding:8px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  ol.trace li:last-child { border-bottom:0; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:13px; }
+  pre { white-space:pre-wrap; margin:4px 0 0; background:#f3f4f6; padding:6px 8px; border-radius:6px; }
+  .ok { color:var(--ok); font-weight:600; } .bad { color:var(--bad); font-weight:600; }
+  .meta { color:var(--muted); font-size:13px; margin-top:10px; }
+  .hidden { display:none; }
+  details summary { cursor:pointer; color:var(--muted); font-size:13px; margin-top:8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Task &amp; Notes Agent</h1>
+  <p class="sub">Groq LLM + tool calling (add_task, list_tasks) · max 4 steps</p>
+
+  <div class="card">
+    <textarea id="msg" placeholder="e.g. Remind me to review the PR at 4 PM and list my current tasks"></textarea>
+    <div class="row chips">
+      <button data-ex="Remind me to review the PR at 4 PM and list my current tasks">Add + list</button>
+      <button data-ex="What are my tasks?">List tasks</button>
+      <button data-ex="What is the capital of France?">General question</button>
+    </div>
+    <div class="row">
+      <button id="send">Send</button>
+      <button id="showTasks" class="secondary">Show saved tasks</button>
+    </div>
+  </div>
+
+  <div id="out" class="hidden">
+    <div class="card">
+      <div class="label">Assistant</div>
+      <div id="answer" class="answer"></div>
+      <div id="meta" class="meta"></div>
+    </div>
+    <div class="card">
+      <div class="label">Execution trace</div>
+      <ol id="trace" class="trace"></ol>
+      <details><summary>Raw JSON</summary><pre id="raw"></pre></details>
+    </div>
+  </div>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+  function render(data) {
+    $("out").classList.remove("hidden");
+    $("answer").textContent = data.final_answer;
+    $("meta").textContent =
+      `${data.iterations} LLM iteration(s) · ${data.tool_calls_count} tool call(s) · stop: ${data.stop_reason} · llm: ${data.llm}`;
+    $("trace").innerHTML = data.trace.length ? data.trace.map(t => {
+      if (t.type === "tool_call") {
+        return `<li><b>Step ${t.iteration}</b> · tool <code>${esc(t.tool)}(${esc(JSON.stringify(t.args))})</code>
+          <span class="${t.ok ? "ok" : "bad"}">${t.ok ? "✓ success" : "✗ error"}</span>
+          <pre>${esc(t.result)}</pre></li>`;
+      }
+      if (t.type === "final_answer") {
+        return `<li><b>Step ${t.iteration}</b> · final answer</li>`;
+      }
+      return `<li><b>Step ${t.iteration}</b> · <span class="bad">error</span><pre>${esc(t.error)}</pre></li>`;
+    }).join("") : "<li>No steps (no LLM call needed).</li>";
+    $("raw").textContent = JSON.stringify(data, null, 2);
+  }
+
+  async function send() {
+    const btn = $("send");
+    btn.disabled = true; btn.textContent = "Thinking...";
+    try {
+      const res = await fetch("/chat", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({message: $("msg").value})
+      });
+      render(await res.json());
+    } catch (e) {
+      render({final_answer: "Request failed: " + e.message, trace: [], iterations: 0,
+              tool_calls_count: 0, stop_reason: "error", llm: "none"});
+    } finally {
+      btn.disabled = false; btn.textContent = "Send";
+    }
+  }
+
+  async function showTasks() {
+    const res = await fetch("/tasks");
+    const data = await res.json();
+    $("out").classList.remove("hidden");
+    $("answer").textContent = data.tasks.length
+      ? data.tasks.map((t, i) => `${i + 1}. ${t.title}`).join("\n")
+      : "No tasks saved yet.";
+    $("meta").textContent = "Read directly from storage (no LLM call).";
+    $("trace").innerHTML = "<li>—</li>";
+    $("raw").textContent = JSON.stringify(data, null, 2);
+  }
+
+  $("send").onclick = send;
+  $("showTasks").onclick = showTasks;
+  $("msg").addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  });
+  document.querySelectorAll("[data-ex]").forEach(b => b.onclick = () => { $("msg").value = b.dataset.ex; });
+</script>
+</body>
+</html>
